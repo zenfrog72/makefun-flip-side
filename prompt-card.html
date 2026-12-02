@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8">
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{width:1280px;height:720px;background:#070718;color:#eafcff;
+    font-family:"Segoe UI",system-ui,sans-serif;overflow:hidden;position:relative}
+  .grid{position:absolute;inset:0;background-image:
+    linear-gradient(rgba(125,249,255,.07) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(125,249,255,.07) 1px,transparent 1px);
+    background-size:80px 80px}
+  .inner{position:relative;padding:90px 110px}
+  .eyebrow{color:#ff7ab8;font-weight:700;letter-spacing:6px;font-size:22px;text-transform:uppercase}
+  h1{font-size:64px;font-weight:900;margin:18px 0 40px;text-shadow:0 0 34px rgba(57,245,255,.55)}
+  h1 span{color:#39f5ff}
+  .bubble{background:#12122e;border:1px solid rgba(125,249,255,.35);border-radius:18px;
+    padding:34px 38px;font-size:30px;line-height:1.55;min-height:230px;
+    box-shadow:0 0 40px rgba(57,245,255,.12)}
+  .bubble .q{color:#ffe14d}
+  .cursor{display:inline-block;width:16px;height:34px;background:#39f5ff;vertical-align:-4px;
+    animation:blink 1s steps(1) infinite}
+  @keyframes blink{50%{opacity:0}}
+  .foot{margin-top:44px;color:rgba(125,249,255,.65);font-size:22px;letter-spacing:2px}
+  .foot b{color:#7df9ff}
+</style>
+</head>
+<body>
+<div class="grid"></div>
+<div class="inner">
+  <div class="eyebrow">The prompt — one prompt, one game</div>
+  <h1>MY AI AGENT BUILDS<br><span>A GAME FROM ONE PROMPT</span></h1>
+  <div class="bubble"><span class="q">“</span><span id="typed"></span><span class="cursor"></span><span class="q">”</span></div>
+  <div class="foot">make.fun &nbsp;•&nbsp; <b>FLIP SIDE</b> &nbsp;•&nbsp; built live, right now</div>
+</div>
+<script>
+const text = "Build me a tiny gravity-flip runner in a single HTML file — a robot auto-runs, tap to flip between floor and ceiling, grab stars, dodge spikes, 3 hearts, score and restart. Keyboard and touch.";
+let i = 0;
+const el = document.getElementById('typed');
+const t = setInterval(() => {
+  el.textContent = text.slice(0, ++i);
+  if (i >= text.length) clearInterval(t);
+}, 21);
+</script>
+</body>
+</html>

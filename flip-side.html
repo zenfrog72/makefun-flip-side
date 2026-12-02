@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>FLIP SIDE — a gravity-flip runner</title>
+<style>
+  html,body{margin:0;padding:0;background:#04061a;height:100%;overflow:hidden}
+  #wrap{display:flex;align-items:center;justify-content:center;height:100%}
+  canvas{display:block;box-shadow:0 0 60px rgba(57,245,255,.15);border-radius:6px}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="game" width="1280" height="720"></canvas></div>
+<script>
+'use strict';
+// FLIP SIDE — a tiny gravity-flip runner in a single HTML file.
+// A robot auto-runs; tap / Space flips gravity between floor and ceiling.
+// Grab stars for streak-multiplied points, dodge spikes, 3 hearts.
+const cv = document.getElementById('game');
+const ctx = cv.getContext('2d');
+const W = 1280, H = 720;
+const FLOOR_Y = 612;          // top surface of the floor rail
+const CEIL_Y  = 108;          // bottom surface of the ceiling rail
+const SPIKE_H = 46;
+const FLIP_TIME = 0.40;       // seconds to cross between surfaces
+
+function fitCanvas(){
+  const s = Math.min(window.innerWidth / W, window.innerHeight / H);
+  cv.style.width  = Math.floor(W * s) + 'px';
+  cv.style.height = Math.floor(H * s) + 'px';
+}
+window.addEventListener('resize', fitCanvas); fitCanvas();
+
+// ---------- state ----------
+const S = {
+  mode: 'title',              // title | playing | over
+  score: 0, best: 0, hearts: 3, stars: 0, streak: 0,
+  distance: 0, speed: 380, time: 0, overAt: 0,
+  player: { x: 250, y: FLOOR_Y - 54, w: 46, h: 54, surface: 'floor',
+            flipping: false, flipT: 0, fromY: 0, toY: 0, angle: 0, runPhase: 0,
+            invincible: 0, squash: 0 },
+  spikes: [], starItems: [], particles: [], floaters: [],
+  spawnIn: 1.2, lastSpikeAt: { floor: -9, ceil: -9 }, sameSurfaceRun: 0, lastSpikeSurface: '',
+  shake: 0, flash: 0, bgScroll: 0, railScroll: 0, hue: 222,
+  keys: {},
+};
+try { S.best = parseInt(localStorage.getItem('flipside_best') || '0', 10) || 0; } catch (e) { S.best = 0; }
+window.FLIP = S;
+
+// ambient sky dots (parallax)
+const skyDots = [];
+for (let i = 0; i < 70; i++) skyDots.push({ x: Math.random() * W, y: 130 + Math.random() * 460, r: 0.8 + Math.random() * 1.8, p: 0.12 + Math.random() * 0.25, tw: Math.random() * 6.28 });
+
+// silhouette ridges (two parallax layers, precomputed, wrap at 2560)
+function makeRidge(seed, amp, base){
+  const pts = []; let y = base;
+  for (let x = 0; x <= 2560; x += 80){
+    y += (Math.sin(seed + x * 0.011) * 0.6 + Math.sin(seed * 2.7 + x * 0.004) * 0.4) * amp * 0.35;
+    y = Math.max(base - amp, Math.min(base + amp * 0.4, y));
+    pts.push({ x, y });
+  }
+  pts[pts.length - 1].y = pts[0].y;
+  return pts;
+}
+const ridgeFar  = makeRidge(3.1, 90, 470);
+const ridgeNear = makeRidge(7.7, 130, 540);
+
+// ---------- helpers ----------
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const easeInOut = t => t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+function surfaceY(surface){ return surface === 'floor' ? FLOOR_Y - S.player.h : CEIL_Y; }
+function otherSurface(s){ return s === 'floor' ? 'ceil' : 'floor'; }
+
+function burst(x, y, color, n, spd){
+  for (let i = 0; i < n; i++){
+    const a = Math.random() * Math.PI * 2, v = (0.3 + Math.random() * 0.7) * spd;
+    S.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 40, life: 0.5 + Math.random() * 0.4, t: 0, color, r: 2 + Math.random() * 3 });
+  }
+}
+function floater(x, y, text, color, size){
+  S.floaters.push({ x, y, text, color, size: size || 30, t: 0 });
+}
+
+// ---------- game flow ----------
+function reset(){
+  S.score = 0; S.hearts = 3; S.stars = 0; S.streak = 0;
+  S.distance = 0; S.speed = 380; S.time = 0;
+  S.spikes.length = 0; S.starItems.length = 0; S.particles.length = 0; S.floaters.length = 0;
+  S.spawnIn = 1.4; S.lastSpikeAt = { floor: -9, ceil: -9 }; S.sameSurfaceRun = 0; S.lastSpikeSurface = '';
+  S.shake = 0; S.flash = 0;
+  const p = S.player;
+  p.surface = 'floor'; p.y = surfaceY('floor'); p.flipping = false; p.flipT = 0;
+  p.angle = 0; p.invincible = 0; p.squash = 0;
+}
+function start(){ reset(); S.mode = 'playing'; }
+function gameOver(){
+  S.mode = 'over'; S.overAt = performance.now();
+  const finalScore = Math.floor(S.score);
+  if (finalScore > S.best){
+    S.best = finalScore;
+    try { localStorage.setItem('flipside_best', String(S.best)); } catch (e) {}
+  }
+  burst(S.player.x + 23, S.player.y + 27, '#ffd166', 26, 260);
+  burst(S.player.x + 23, S.player.y + 27, '#ff4d6d', 18, 200);
+}
+function flip(){
+  const p = S.player;
+  if (S.mode !== 'playing' || p.flipping) return;
+  p.flipping = true; p.flipT = 0;
+  p.fromY = p.y;
+  p.surface = otherSurface(p.surface);
+  p.toY = surfaceY(p.surface);
+  burst(p.x + 23, p.y + 27, '#7df9ff', 8, 120);
+}
+S.flip = flip; S.start = start;
+
+// ---------- spawning ----------
+function spawnEvent(){
+  const t = S.time;
+  const wantSpike = Math.random() < 0.55;
+  let surface = Math.random() < 0.5 ? 'floor' : 'ceil';
+  if (wantSpike){
+    // fairness: never trap the player — opposite-surface spikes need flip room,
+    // and no more than two spike clusters in a row on the same surface
+    if (t - S.lastSpikeAt[otherSurface(surface)] < 0.95) surface = otherSurface(surface);
+    if (surface === S.lastSpikeSurface && S.sameSurfaceRun >= 2) surface = otherSurface(surface);
+    if (t - S.lastSpikeAt[otherSurface(surface)] < 0.95){ spawnStars(surface); return; }
+    const n = 1 + Math.floor(Math.random() * 3);           // 1..3 spikes
+    S.spikes.push({ x: W + 60, surface, w: n * 36, n });
+    S.lastSpikeAt[surface] = t;
+    S.sameSurfaceRun = (surface === S.lastSpikeSurface) ? S.sameSurfaceRun + 1 : 1;
+    S.lastSpikeSurface = surface;
+  } else {
+    spawnStars(surface);
+  }
+}
+function spawnStars(surface){
+  const n = 3 + Math.floor(Math.random() * 3);             // 3..5 stars
+  const baseY = surface === 'floor' ? FLOOR_Y - 48 : CEIL_Y + 48;
+  for (let i = 0; i < n; i++){
+    const lift = Math.sin((i / Math.max(1, n - 1)) * Math.PI) * 14;
+    S.starItems.push({ x: W + 60 + i * 56, y: surface === 'floor' ? baseY - lift : baseY + lift,
+                       surface, taken: false, phase: Math.random() * 6.28 });
+  }
+}
+
+// ---------- update ----------
+function update(dt){
+  S.hue = 222 + Math.sin(S.time * 0.07) * 16;
+  if (S.mode === 'title'){
+    S.bgScroll += 40 * dt; S.railScroll += 40 * dt;
+    S.player.runPhase += dt * 10;
+    updateParticles(dt);
+    return;
+  }
+  if (S.mode === 'over'){ updateParticles(dt); updateFloaters(dt); return; }
+
+  S.time += dt;
+  S.speed = Math.min(720, S.speed + 7 * dt);
+  S.distance += S.speed * dt;
+  S.score += S.speed * dt * 0.055;
+  S.bgScroll += S.speed * dt; S.railScroll += S.speed * dt;
+  const p = S.player;
+  p.runPhase += dt * (8 + S.speed * 0.012);
+  if (p.invincible > 0) p.invincible -= dt;
+  if (p.squash > 0) p.squash -= dt * 6;
+  if (S.shake > 0) S.shake = Math.max(0, S.shake - dt * 26);
+  if (S.flash > 0) S.flash = Math.max(0, S.flash - dt * 2.4);
+
+  // flip motion
+  if (p.flipping){
+    p.flipT += dt / FLIP_TIME;
+    if (p.flipT >= 1){
+      p.flipT = 1; p.flipping = false; p.y = p.toY; p.squash = 1;
+      p.angle = p.surface === 'ceil' ? Math.PI : 0;
+      burst(p.x + 23, p.surface === 'floor' ? FLOOR_Y : CEIL_Y, '#7df9ff', 6, 90);
+    } else {
+      p.y = p.fromY + (p.toY - p.fromY) * easeInOut(p.flipT);
+      const target = p.surface === 'ceil' ? Math.PI : 0;
+      const startA = p.surface === 'ceil' ? 0 : Math.PI;
+      p.angle = startA + (target - startA) * easeInOut(p.flipT);
+      if (Math.random() < 0.5) S.particles.push({ x: p.x + 23, y: p.y + 27, vx: -60, vy: 0, life: 0.3, t: 0, color: 'rgba(125,249,255,.7)', r: 3 });
+    }
+  }
+
+  // spawning
+  S.spawnIn -= dt;
+  if (S.spawnIn <= 0){
+    spawnEvent();
+    S.spawnIn = clamp(560 / S.speed, 0.66, 1.35) * (0.8 + Math.random() * 0.45);
+  }
+
+  // move world
+  for (const sp of S.spikes) sp.x -= S.speed * dt;
+  for (const st of S.starItems) st.x -= S.speed * dt;
+  S.spikes = S.spikes.filter(sp => sp.x + sp.w > -80);
+  S.starItems = S.starItems.filter(st => st.x > -60 && !st.taken);
+
+  // collisions — spikes only bite near their own surface
+  const pLeft = p.x + 7, pRight = p.x + p.w - 7;
+  const pTop = p.y, pBottom = p.y + p.h;
+  if (p.invincible <= 0){
+    for (const sp of S.spikes){
+      const overlapX = pRight > sp.x + 6 && pLeft < sp.x + sp.w - 6;
+      if (!overlapX) continue;
+      const nearSurface = sp.surface === 'floor' ? (pBottom > FLOOR_Y - SPIKE_H + 14)
+                                                 : (pTop < CEIL_Y + SPIKE_H - 14);
+      if (nearSurface){ hitSpike(); break; }
+    }
+  }
+  // stars
+  const pcx = p.x + p.w / 2, pcy = p.y + p.h / 2;
+  for (const st of S.starItems){
+    if (st.taken) continue;
+    const dx = st.x - pcx, dy = st.y - pcy;
+    if (dx * dx + dy * dy < 54 * 54){
+      st.taken = true; S.stars++; S.streak++;
+      const gain = 25 * Math.min(S.streak, 5);
+      S.score += gain;
+      const fy = clamp(st.y - 26, CEIL_Y + 30, FLOOR_Y - 16);
+      floater(st.x, fy, '+' + gain, '#ffd166', 30);
+      if (S.streak >= 3) floater(st.x, clamp(fy + 34, CEIL_Y + 62, FLOOR_Y - 48), 'STREAK ×' + Math.min(S.streak, 5), '#ffe14d', 22);
+      burst(st.x, st.y, '#ffd166', 12, 170);
+    }
+  }
+  updateParticles(dt); updateFloaters(dt);
+}
+function hitSpike(){
+  S.hearts--; S.streak = 0; S.shake = 9; S.flash = 0.55;
+  const p = S.player;
+  p.invincible = 1.25;
+  burst(p.x + 23, p.y + 27, '#ff4d6d', 16, 220);
+  floater(p.x + 23, p.y - 14, 'OUCH!', '#ff4d6d', 28);
+  if (S.hearts <= 0) gameOver();
+}
+function updateParticles(dt){
+  for (const pt of S.particles){ pt.t += dt; pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.vy += 300 * dt; }
+  S.particles = S.particles.filter(pt => pt.t < pt.life);
+}
+function updateFloaters(dt){
+  for (const f of S.floaters){ f.t += dt; f.y -= 46 * dt; }
+  S.floaters = S.floaters.filter(f => f.t < 0.9);
+}
+
+// ---------- drawing ----------
+function drawRidge(pts, scroll, color){
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  const off = -(scroll % 2560);
+  for (let rep = 0; rep < 2; rep++){
+    const base = off + rep * 2560;
+    ctx.moveTo(base + pts[0].x, H);
+    for (const pt of pts) ctx.lineTo(base + pt.x, pt.y);
+    ctx.lineTo(base + 2560, H);
+    ctx.closePath();
+  }
+  ctx.fill();
+}
+function drawRails(){
+  // ceiling rail
+  ctx.fillStyle = '#0a0f26'; ctx.fillRect(0, 0, W, CEIL_Y);
+  ctx.fillStyle = 'rgba(179,136,255,.16)';
+  const tick = 64, off = -(S.railScroll % tick);
+  for (let x = off; x < W; x += tick) ctx.fillRect(x, CEIL_Y - 16, 26, 5);
+  ctx.save();
+  ctx.shadowColor = '#b388ff'; ctx.shadowBlur = 14;
+  ctx.fillStyle = '#b388ff'; ctx.fillRect(0, CEIL_Y - 3, W, 3);
+  ctx.restore();
+  // floor rail
+  ctx.fillStyle = '#0a1026'; ctx.fillRect(0, FLOOR_Y, W, H - FLOOR_Y);
+  ctx.fillStyle = 'rgba(57,245,255,.16)';
+  for (let x = off; x < W; x += tick) ctx.fillRect(x, FLOOR_Y + 11, 26, 5);
+  ctx.save();
+  ctx.shadowColor = '#39f5ff'; ctx.shadowBlur = 14;
+  ctx.fillStyle = '#39f5ff'; ctx.fillRect(0, FLOOR_Y, W, 3);
+  ctx.restore();
+}
+function drawStar(x, y, r, rot){
+  ctx.save();
+  ctx.translate(x, y); ctx.rotate(rot);
+  ctx.shadowColor = '#ffd166'; ctx.shadowBlur = 16;
+  ctx.fillStyle = '#ffd166';
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++){
+    const rad = i % 2 === 0 ? r : r * 0.45;
+    const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+    if (i === 0) ctx.moveTo(Math.cos(a) * rad, Math.sin(a) * rad);
+    else ctx.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+  }
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+function drawSpikes(){
+  for (const sp of S.spikes){
+    const onFloor = sp.surface === 'floor';
+    const baseY = onFloor ? FLOOR_Y : CEIL_Y;
+    const tipY = onFloor ? FLOOR_Y - SPIKE_H : CEIL_Y + SPIKE_H;
+    ctx.fillStyle = '#2a0f1e';
+    ctx.fillRect(sp.x - 3, onFloor ? baseY - 7 : baseY, sp.w + 6, 7);
+    for (let i = 0; i < sp.n; i++){
+      const sx = sp.x + i * 36;
+      const grad = ctx.createLinearGradient(sx, baseY, sx, tipY);
+      grad.addColorStop(0, '#ff4d6d'); grad.addColorStop(1, '#ffb3c1');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(sx + 2, baseY); ctx.lineTo(sx + 18, tipY); ctx.lineTo(sx + 34, baseY);
+      ctx.closePath(); ctx.fill();
+    }
+  }
+}
+function drawRobot(){
+  const p = S.player;
+  if (p.invincible > 0 && Math.floor(p.invincible * 14) % 2 === 0 && S.mode === 'playing') return; // blink
+  ctx.save();
+  ctx.translate(p.x + p.w / 2, p.y + p.h / 2);
+  ctx.rotate(p.angle);
+  const sq = p.squash > 0 ? 1 - 0.16 * Math.sin(Math.min(1, p.squash) * Math.PI) : 1;
+  ctx.scale(2 - sq, sq);
+  const legSwing = Math.sin(p.runPhase) * 7;
+  // legs
+  ctx.fillStyle = '#b3541e';
+  ctx.fillRect(-14, 20, 9, 10 + legSwing * 0.4);
+  ctx.fillRect(5, 20, 9, 10 - legSwing * 0.4);
+  // body
+  const grad = ctx.createLinearGradient(0, -27, 0, 27);
+  grad.addColorStop(0, '#ffd166'); grad.addColorStop(1, '#ff9f1c');
+  ctx.fillStyle = grad;
+  ctx.beginPath(); ctx.roundRect(-23, -27, 46, 50, 12); ctx.fill();
+  ctx.strokeStyle = 'rgba(120,53,15,.55)'; ctx.lineWidth = 2; ctx.stroke();
+  // belly panel
+  ctx.fillStyle = 'rgba(255,255,255,.28)';
+  ctx.beginPath(); ctx.roundRect(-13, 2, 26, 16, 6); ctx.fill();
+  // eye
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(8, -11, 9.5, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#17203a';
+  ctx.beginPath(); ctx.arc(11.5, -11, 4.6, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(13, -13, 1.6, 0, Math.PI * 2); ctx.fill();
+  // cheek
+  ctx.fillStyle = 'rgba(255,77,109,.5)';
+  ctx.beginPath(); ctx.arc(16, -1, 3.4, 0, Math.PI * 2); ctx.fill();
+  // antenna
+  ctx.strokeStyle = '#b3541e'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(-6, -27); ctx.lineTo(-9, -38); ctx.stroke();
+  ctx.save();
+  ctx.shadowColor = '#39f5ff'; ctx.shadowBlur = 10;
+  ctx.fillStyle = (Math.floor(performance.now() / 400) % 2 === 0) ? '#39f5ff' : '#1d7f8c';
+  ctx.beginPath(); ctx.arc(-9, -40, 4.4, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  // arm
+  ctx.fillStyle = '#e07b24';
+  ctx.save(); ctx.translate(-20, -4); ctx.rotate(Math.sin(p.runPhase) * 0.5);
+  ctx.beginPath(); ctx.roundRect(-4, 0, 8, 18, 4); ctx.fill(); ctx.restore();
+  ctx.restore();
+}
+function drawHeart(x, y, filled){
+  ctx.save(); ctx.translate(x, y); ctx.scale(1.15, 1.15);
+  ctx.beginPath();
+  ctx.moveTo(0, 7);
+  ctx.bezierCurveTo(-11, -3, -6, -12, 0, -6);
+  ctx.bezierCurveTo(6, -12, 11, -3, 0, 7);
+  ctx.closePath();
+  if (filled){ ctx.shadowColor = '#ff4d6d'; ctx.shadowBlur = 10; ctx.fillStyle = '#ff4d6d'; ctx.fill(); }
+  else { ctx.strokeStyle = 'rgba(255,77,109,.45)'; ctx.lineWidth = 2; ctx.stroke(); }
+  ctx.restore();
+}
+function drawHUD(){
+  ctx.textAlign = 'left';
+  ctx.fillStyle = 'rgba(234,252,255,.75)';
+  ctx.font = '700 17px Arial, Helvetica, sans-serif';
+  ctx.fillText('SCORE', 34, 150);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 52px Arial, Helvetica, sans-serif';
+  ctx.shadowColor = 'rgba(57,245,255,.5)'; ctx.shadowBlur = 12;
+  ctx.fillText(String(Math.floor(S.score)), 32, 200);
+  ctx.shadowBlur = 0;
+  if (S.streak >= 2){
+    ctx.fillStyle = '#ffe14d';
+    ctx.font = '800 24px Arial, Helvetica, sans-serif';
+    ctx.fillText('STREAK ×' + Math.min(S.streak, 5), 34, 234);
+  }
+  ctx.textAlign = 'right';
+  ctx.fillStyle = 'rgba(234,252,255,.75)';
+  ctx.font = '700 17px Arial, Helvetica, sans-serif';
+  ctx.fillText(Math.floor(S.distance / 50) + ' m   ★ ' + S.stars, W - 34, 150);
+  for (let i = 0; i < 3; i++) drawHeart(W - 52 - i * 38, 186, i < S.hearts);
+  ctx.textAlign = 'left';
+}
+function drawTitle(){
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(234,252,255,.8)';
+  ctx.font = '700 21px Arial, Helvetica, sans-serif';
+  ctx.fillText('O N E   P R O M P T   •   O N E   G A M E', W / 2, 232);
+  const grad = ctx.createLinearGradient(W / 2 - 320, 0, W / 2 + 320, 0);
+  grad.addColorStop(0, '#39f5ff'); grad.addColorStop(0.55, '#7df9ff'); grad.addColorStop(1, '#b388ff');
+  ctx.fillStyle = grad;
+  ctx.font = '900 118px Arial, Helvetica, sans-serif';
+  ctx.shadowColor = 'rgba(57,245,255,.55)'; ctx.shadowBlur = 30;
+  ctx.fillText('FLIP SIDE', W / 2, 348);
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#eafcff';
+  ctx.font = '600 27px Arial, Helvetica, sans-serif';
+  ctx.fillText('Tap or press SPACE to flip gravity — floor ⇄ ceiling', W / 2, 412);
+  ctx.fillText('Grab ★ stars to build your streak · dodge the spikes · 3 hearts', W / 2, 452);
+  if (Math.floor(performance.now() / 550) % 2 === 0){
+    ctx.fillStyle = '#ffe14d';
+    ctx.font = '900 34px Arial, Helvetica, sans-serif';
+    ctx.fillText('SPACE / TAP TO START', W / 2, 540);
+  }
+  if (S.best > 0){
+    ctx.fillStyle = 'rgba(234,252,255,.65)';
+    ctx.font = '700 21px Arial, Helvetica, sans-serif';
+    ctx.fillText('BEST  ' + S.best, W / 2, 586);
+  }
+  ctx.textAlign = 'left';
+}
+function drawOver(){
+  ctx.fillStyle = 'rgba(4,6,26,.62)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ff4d6d';
+  ctx.font = '900 92px Arial, Helvetica, sans-serif';
+  ctx.shadowColor = 'rgba(255,77,109,.5)'; ctx.shadowBlur = 24;
+  ctx.fillText('GAME OVER', W / 2, 300);
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '900 56px Arial, Helvetica, sans-serif';
+  ctx.fillText(String(Math.floor(S.score)), W / 2, 384);
+  ctx.fillStyle = 'rgba(234,252,255,.8)';
+  ctx.font = '600 25px Arial, Helvetica, sans-serif';
+  ctx.fillText('★ ' + S.stars + ' stars   ·   ' + Math.floor(S.distance / 50) + ' m   ·   BEST ' + S.best, W / 2, 432);
+  if (Math.floor(performance.now() / 550) % 2 === 0){
+    ctx.fillStyle = '#ffe14d';
+    ctx.font = '900 30px Arial, Helvetica, sans-serif';
+    ctx.fillText('R / TAP TO RESTART', W / 2, 510);
+  }
+  ctx.textAlign = 'left';
+}
+function draw(){
+  ctx.save();
+  if (S.shake > 0) ctx.translate((Math.random() - 0.5) * S.shake, (Math.random() - 0.5) * S.shake);
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, 'hsl(' + S.hue + ',72%,10%)');
+  sky.addColorStop(0.55, 'hsl(' + (S.hue + 18) + ',66%,16%)');
+  sky.addColorStop(1, 'hsl(' + (S.hue + 34) + ',60%,20%)');
+  ctx.fillStyle = sky; ctx.fillRect(-16, -16, W + 32, H + 32);
+  // sky dots
+  for (const d of skyDots){
+    const x = ((d.x - S.bgScroll * d.p) % W + W) % W;
+    ctx.globalAlpha = 0.35 + 0.3 * Math.sin(S.time * 2 + d.tw);
+    ctx.fillStyle = '#cfe9ff';
+    ctx.beginPath(); ctx.arc(x, d.y, d.r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  drawRidge(ridgeFar, S.bgScroll * 0.16, 'rgba(24,36,86,.55)');
+  drawRidge(ridgeNear, S.bgScroll * 0.38, 'rgba(13,22,56,.85)');
+  drawRails();
+  drawSpikes();
+  for (const st of S.starItems){
+    const bob = Math.sin(S.time * 3 + st.phase) * 4;
+    drawStar(st.x, st.y + bob, 17, S.time * 1.6 + st.phase);
+  }
+  for (const pt of S.particles){
+    ctx.globalAlpha = 1 - pt.t / pt.life;
+    ctx.fillStyle = pt.color;
+    ctx.beginPath(); ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  drawRobot();
+  for (const f of S.floaters){
+    ctx.globalAlpha = 1 - f.t / 0.9;
+    ctx.fillStyle = f.color;
+    ctx.font = '900 ' + f.size + 'px Arial, Helvetica, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(f.text, f.x, f.y);
+  }
+  ctx.globalAlpha = 1; ctx.textAlign = 'left';
+  if (S.flash > 0){
+    ctx.fillStyle = 'rgba(255,60,90,' + (S.flash * 0.28).toFixed(3) + ')';
+    ctx.fillRect(0, 0, W, H);
+  }
+  if (S.mode === 'playing') drawHUD();
+  if (S.mode === 'title') drawTitle();
+  if (S.mode === 'over'){ drawHUD(); drawOver(); }
+  ctx.restore();
+}
+
+// ---------- loop ----------
+let lastTs = 0;
+function frame(ts){
+  const dt = Math.min(0.033, lastTs ? (ts - lastTs) / 1000 : 0.016);
+  lastTs = ts;
+  update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ---------- input ----------
+function pressAction(){
+  if (S.mode === 'title') start();
+  else if (S.mode === 'playing') flip();
+  else if (S.mode === 'over' && performance.now() - S.overAt > 600) start();
+}
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW'){
+    e.preventDefault();
+    if (!e.repeat) pressAction();
+  } else if (e.code === 'KeyR' || e.code === 'Enter'){
+    if (S.mode === 'over' && performance.now() - S.overAt > 300) start();
+    else if (S.mode === 'title') start();
+  }
+  S.keys[e.code] = true;
+});
+window.addEventListener('keyup', e => { S.keys[e.code] = false; });
+cv.addEventListener('pointerdown', e => { e.preventDefault(); pressAction(); });
+</script>
+</body>
+</html>

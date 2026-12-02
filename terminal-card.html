@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8">
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  body{width:1280px;height:720px;background:#050510;color:#d6ffe9;
+    font-family:"DejaVu Sans Mono",monospace;overflow:hidden}
+  .term{padding:70px 90px;font-size:27px;line-height:1.9}
+  .dim{color:#5b7a8c}
+  .cmd{color:#fff}
+  .cmd b{color:#39f5ff}
+  .ok{color:#52ffa8}
+  .warn{color:#ffe14d}
+  .cursor{display:inline-block;width:15px;height:30px;background:#52ffa8;vertical-align:-4px;
+    animation:blink 1s steps(1) infinite}
+  @keyframes blink{50%{opacity:0}}
+  .bar{margin:0 90px 0;border-top:1px solid rgba(125,249,255,.2);padding-top:26px;
+    color:#7df9ff;font-size:22px;letter-spacing:3px}
+</style>
+</head>
+<body>
+<div class="term" id="term"></div>
+<div class="bar">AGENT WORKING — WRITING, TESTING, PLAYING</div>
+<script>
+const lines = [
+  '<span class="dim">$</span> <span class="cmd">muse <b>"build a tiny gravity-flip runner from one prompt"</b></span>',
+  '<span class="ok">✓</span> wrote flip-side.html — 20.6 KB, single file, zero dependencies',
+  '<span class="ok">✓</span> playtest: 0 console errors · score climbs · game over + restart work',
+  '<span class="warn">▶</span> serving game… <span class="cmd">http://localhost:8000/flip-side.html</span>',
+  '<span class="ok">✓</span> game is live — watch it play',
+];
+const term = document.getElementById('term');
+let li = 0;
+function next(){
+  if (li >= lines.length) {
+    const c = document.createElement('span');
+    c.className = 'cursor'; term.appendChild(c);
+    return;
+  }
+  const div = document.createElement('div');
+  div.innerHTML = lines[li++];
+  term.appendChild(div);
+  setTimeout(next, li === 1 ? 900 : 850);
+}
+setTimeout(next, 400);
+</script>
+</body>
+</html>
